@@ -1399,10 +1399,14 @@
   // ---------------------------------------------------------------------------
   // 2. Experiment Context, ZIP & localStorage Loader
   // ---------------------------------------------------------------------------
-  function buildZoneLabels(plateId, maxZone, zoneMode) {
+  function buildZoneLabels(plateId, maxZone, zoneMode, layoutName) {
     const zCount = Math.max(0, maxZone || 0);
     if (zCount === 0) return [];
-    if (plateId === "ymaze4" || plateId === "ymaze2" || (zCount === 4 && String(plateId || "").includes("ymaze"))) {
+    if (
+      plateId === "ymaze4" ||
+      plateId === "ymaze2" ||
+      (zCount === 4 && (/ymaze|y[-_\s]?maze/i.test(String(plateId || "")) || /ymaze|y[-_\s]?maze/i.test(String(layoutName || ""))))
+    ) {
       return ["Arm 1 (Z1)", "Arm 2 (Z2)", "Arm 3 (Z3)", "Center (Z4)"].slice(0, zCount);
     }
     if (plateId === "choice12" && zCount === 3) {
@@ -1714,10 +1718,13 @@
 
     const stimId = exp.stimId || "ld_transitions";
     const sched = buildContextSchedule(stimId, stimParams, inputs, exp.timelineClips);
-    const zoneLabels = buildZoneLabels(plateId, numZones, zoneMode);
     const customLabel = (plateDef.isCustomMaze && exp.customMaze && exp.customMaze.name)
       ? String(exp.customMaze.name)
       : (plateDef.isCustomMaze ? `${plateDef.name} (${wells.length} arenas)` : plateDef.name);
+    const customTemplateId = (plateDef.isCustomMaze && exp.customMaze && exp.customMaze.templateId)
+      ? String(exp.customMaze.templateId)
+      : null;
+    const zoneLabels = buildZoneLabels(plateId, numZones, zoneMode, [customLabel, customTemplateId].filter(Boolean).join(" "));
 
     return {
       valid: true,
@@ -1733,6 +1740,7 @@
       plate: {
         id: plateId,
         name: customLabel,
+        templateId: customTemplateId,
         shortCode: plateDef.shortCode || plateId,
         rows: plateDef.rows,
         cols: plateDef.cols,
@@ -2033,7 +2041,7 @@
         wellCoords,
         zoneMode: context.zoneMode || "concentric",
         maxZone,
-        zoneLabels: buildZoneLabels(ctxPlate.id, maxZone, context.zoneMode || "concentric")
+        zoneLabels: buildZoneLabels(ctxPlate.id, maxZone, context.zoneMode || "concentric", [ctxPlate.name, ctxPlate.templateId].filter(Boolean).join(" "))
       };
     }
 
@@ -2042,6 +2050,7 @@
     const plateDef = catalog[inf.id] || null;
     const wells = inf.wells || [];
     const maxZone = (parsed && parsed.maxZone) || inf.maxZone || 0;
+    let layoutName = inf.name;
     let mazeShapes = null;
     let geo = null;
 
@@ -2049,6 +2058,7 @@
       mazeShapes = buildBuiltinMazeShapes(plateDef.id);
     } else if (inf.id === "auto_maze" && wells.length === 15 && maxZone === 4) {
       mazeShapes = build15YMazeShapes();
+      if (!/ymaze|y[-_\s]?maze/i.test(String(layoutName || ""))) layoutName = "15-Arena Y-Maze";
     } else if (plateDef && !plateDef.isMaze) {
       geo = {
         xOffset: plateDef.xOffset,
@@ -2066,7 +2076,7 @@
 
     return {
       id: inf.id,
-      name: inf.name,
+      name: layoutName,
       isMaze: Boolean(inf.isMaze),
       shape: inf.shape,
       rows: inf.rows,
@@ -2079,7 +2089,7 @@
       wellCoords,
       zoneMode: (context && context.zoneMode) || "concentric",
       maxZone,
-      zoneLabels: buildZoneLabels(inf.id, maxZone, (context && context.zoneMode) || "concentric")
+      zoneLabels: buildZoneLabels(inf.id, maxZone, (context && context.zoneMode) || "concentric", layoutName)
     };
   }
 
@@ -4753,7 +4763,7 @@
         for (let z = 1; z <= mz; z++) zonesArr.push(z);
         zcSummary = {
           maxZone: mz, zones: zonesArr,
-          zoneLabels: buildZoneLabels(layout.id, mz, layout.zoneMode),
+          zoneLabels: buildZoneLabels(layout.id, mz, layout.zoneMode, layout.name),
           totalEvents: zcOnly.totalEvents, totalEntries,
           includedTransitionMatrix: incMat, allTransitionMatrix: allMat,
           hasSab: hasSabOnly, overallSabPct: computeStats(includedSabVals), perArena
@@ -5582,7 +5592,7 @@
       zchangeSummary = {
         maxZone: mz,
         zones: zonesArr,
-        zoneLabels: buildZoneLabels(layout.id, mz, layout.zoneMode),
+        zoneLabels: buildZoneLabels(layout.id, mz, layout.zoneMode, layout.name),
         totalEvents: zchangeCalc.totalEvents,
         totalEntries,
         includedTransitionMatrix: incMat,
@@ -6608,7 +6618,7 @@
       pooledZchange = {
         maxZone: mz,
         zones: zonesArr,
-        zoneLabels: buildZoneLabels(refAn.layout.id, mz, refAn.layout.zoneMode),
+        zoneLabels: buildZoneLabels(refAn.layout.id, mz, refAn.layout.zoneMode, refAn.layout.name),
         totalEvents,
         totalEntries,
         includedTransitionMatrix: incMat,

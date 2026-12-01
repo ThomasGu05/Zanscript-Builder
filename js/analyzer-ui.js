@@ -1438,6 +1438,16 @@
       if (fDetails) fDetails.open = Boolean(activeRun && activeRun.factorNames && activeRun.factorNames.length > 0);
     }
 
+    // Default / validate Step 2 plate heatmap metric (prefer sub-zone heatmap on multi-zone mazes)
+    const plateOpts = getPlateMetricOptions();
+    const hasSubzonePct = plateOpts.some(o => o.id === "subzone_pct");
+    if (opts && opts.onDatasetLoad && hasSubzonePct && (!ui.plateMetric || ui.plateMetric === "totalDist")) {
+      ui.plateMetric = "subzone_pct";
+    }
+    if (plateOpts.length && !plateOpts.some(o => o.id === ui.plateMetric)) {
+      ui.plateMetric = hasSubzonePct ? "subzone_pct" : plateOpts[0].id;
+    }
+
     // Validate trace view (if no periStimulus, fall back to full)
     if (ui.tsTraceView !== "full") {
       const ps = ui.analysis && ui.analysis.periStimulus;
@@ -2010,15 +2020,28 @@
     const a = getActiveRunAnalysis();
     if (!a) return [];
     const caps = a.capabilities || {};
+    const layout = a.layout || {};
+    const hasMazeShapes = Boolean(layout.isMaze && Array.isArray(layout.mazeShapes) && layout.mazeShapes.length > 0);
+    const zLabels = Array.isArray(layout.zoneLabels) ? layout.zoneLabels : [];
+    const maxZ = Math.max(caps.maxZone || 0, layout.numZones || 0);
     const opts = [];
+
+    if (caps.hasZones && hasMazeShapes) {
+      opts.push({ id: "subzone_pct", label: "Sub-Zones: Occupancy (%)", unit: "%", dec: 1, perZone: true });
+      opts.push({ id: "subzone_dist", label: "Sub-Zones: Distance (mm)", unit: "mm", dec: 1, perZone: true });
+      opts.push({ id: "subzone_entries", label: "Sub-Zones: Entries", unit: "", dec: 0, perZone: true });
+    }
     if (caps.hasDist) {
       opts.push({ id: "totalDist", label: "Total Distance (mm)", unit: "mm", dec: 1 });
       opts.push({ id: "meanDist", label: "Mean Dist / Bin (mm)", unit: "mm", dec: 2 });
     }
     if (caps.hasMsd) opts.push({ id: "meanMsd", label: "Mean MSD", unit: "px", dec: 2 });
     if (caps.hasZones) {
-      opts.push({ id: "z1Pct", label: "Zone 1 Time (%)", unit: "%", dec: 1 });
-      opts.push({ id: "z2Pct", label: "Zone 2 Time (%)", unit: "%", dec: 1 });
+      const zCount = Math.max(2, maxZ);
+      for (let z = 1; z <= zCount; z++) {
+        const zLbl = zLabels[z - 1] || `Zone ${z}`;
+        opts.push({ id: `z${z}Pct`, label: `${zLbl} Time (%)`, unit: "%", dec: 1 });
+      }
     }
     if (caps.hasPpi) opts.push({ id: "ppiPct", label: "% PPI", unit: "%", dec: 1 });
     if (caps.hasXy) opts.push({ id: "immobilityPct", label: "Immobility (%)", unit: "%", dec: 1 });
@@ -2030,15 +2053,43 @@
     return opts;
   }
 
+  function getSubzoneMetricValue(ws, zoneNum, metricId) {
+    if (!ws || !ws.zones || !Number.isFinite(zoneNum)) return null;
+    const z = Math.round(zoneNum);
+    if (metricId === "subzone_pct") {
+      const v = ws.zones.pct ? ws.zones.pct[z] : null;
+      return Number.isFinite(v) ? v : null;
+    }
+    if (metricId === "subzone_dist") {
+      const v = ws.zones.distMm ? ws.zones.distMm[z] : null;
+      return Number.isFinite(v) ? v : null;
+    }
+    if (metricId === "subzone_entries") {
+      const v = ws.zones.entries ? ws.zones.entries[z] : null;
+      if (Number.isFinite(v)) return v;
+      const zcV = (ws.zchange && ws.zchange.zoneEntries) ? ws.zchange.zoneEntries[z] : null;
+      return Number.isFinite(zcV) ? zcV : null;
+    }
+    return null;
+  }
+
   function getWellHeatmapMetricValue(wSum, metricId) {
     if (!wSum) return null;
+    const zm = /^z(\d+)Pct$/.exec(String(metricId || ""));
+    if (zm) {
+      const z = parseInt(zm[1], 10);
+      if (wSum.zones && wSum.zones.pct && Number.isFinite(wSum.zones.pct[z])) {
+        return wSum.zones.pct[z];
+      }
+      if (z === 1 && wSum.zones && Number.isFinite(wSum.zones.z1Pct)) return wSum.zones.z1Pct;
+      if (z === 2 && wSum.zones && Number.isFinite(wSum.zones.z2Pct)) return wSum.zones.z2Pct;
+      return null;
+    }
     if (wSum.heatmapValues && Number.isFinite(wSum.heatmapValues[metricId])) return wSum.heatmapValues[metricId];
     switch (metricId) {
       case "totalDist": return Number.isFinite(wSum.totalDist) ? wSum.totalDist : null;
       case "meanDist": return Number.isFinite(wSum.meanDist) ? wSum.meanDist : null;
       case "meanMsd": return Number.isFinite(wSum.meanMsd) ? wSum.meanMsd : null;
-      case "z1Pct": return wSum.zones && Number.isFinite(wSum.zones.z1Pct) ? wSum.zones.z1Pct : null;
-      case "z2Pct": return wSum.zones && Number.isFinite(wSum.zones.z2Pct) ? wSum.zones.z2Pct : null;
       case "ppiPct": return wSum.startle && Number.isFinite(wSum.startle.ppiPct) ? wSum.startle.ppiPct : null;
       case "immobilityPct": return wSum.xy && Number.isFinite(wSum.xy.immobilityPct) ? wSum.xy.immobilityPct : null;
       case "transitions": return wSum.zchange && Number.isFinite(wSum.zchange.totalEntries) ? wSum.zchange.totalEntries : null;
@@ -2245,16 +2296,43 @@
 
     const opts = getPlateMetricOptions();
     const activeOpt = opts.find(o => o.id === ui.plateMetric) || opts[0] || { unit: "", dec: 1 };
+    const hasMazeShapes = Boolean(layout.isMaze && Array.isArray(layout.mazeShapes) && layout.mazeShapes.length > 0);
+    const isSubzoneHeatmap = Boolean(mode === "heatmap" && activeOpt.perZone && hasMazeShapes);
+
+    const shapesByWell = new Map();
+    if (hasMazeShapes) {
+      for (const s of layout.mazeShapes) {
+        const wId = "A" + s.arena;
+        if (!shapesByWell.has(wId)) shapesByWell.set(wId, []);
+        shapesByWell.get(wId).push(s);
+      }
+    }
+
     let vMin = Infinity;
     let vMax = -Infinity;
     const valsByWell = {};
-    for (const w of wells) {
-      const ws = wellsById[w];
-      const val = getWellHeatmapMetricValue(ws, ui.plateMetric);
-      valsByWell[w] = val;
-      if (Number.isFinite(val) && !(ws && ws.excluded)) {
-        if (val < vMin) vMin = val;
-        if (val > vMax) vMax = val;
+    if (isSubzoneHeatmap) {
+      for (const w of wells) {
+        const ws = wellsById[w];
+        const isExclOrEmpty = Boolean((ws && ws.excluded) || (ws && ws.qc && ws.qc.isEmpty));
+        const shapes = shapesByWell.get(w) || [];
+        for (const s of shapes) {
+          const zVal = getSubzoneMetricValue(ws, s.zone, ui.plateMetric);
+          if (Number.isFinite(zVal) && !isExclOrEmpty) {
+            if (zVal < vMin) vMin = zVal;
+            if (zVal > vMax) vMax = zVal;
+          }
+        }
+      }
+    } else {
+      for (const w of wells) {
+        const ws = wellsById[w];
+        const val = getWellHeatmapMetricValue(ws, ui.plateMetric);
+        valsByWell[w] = val;
+        if (Number.isFinite(val) && !(ws && ws.excluded)) {
+          if (val < vMin) vMin = val;
+          if (val > vMax) vMax = val;
+        }
       }
     }
     if (!Number.isFinite(vMin) || !Number.isFinite(vMax)) { vMin = 0; vMax = 1; }
@@ -2361,24 +2439,41 @@
       return { fill, stroke, strokeWidth, strokeDash, textColor, opacity, isExcl, isEmpty, isSpike, isSel, grp, gCol };
     };
 
-    const hasMazeShapes = Boolean(layout.isMaze && Array.isArray(layout.mazeShapes) && layout.mazeShapes.length > 0);
     if (hasMazeShapes) {
-      const shapesByWell = new Map();
-      for (const s of layout.mazeShapes) {
-        const wId = "A" + s.arena;
-        if (!shapesByWell.has(wId)) shapesByWell.set(wId, []);
-        shapesByWell.get(wId).push(s);
-      }
       for (const w of wells) {
         const shapes = shapesByWell.get(w) || [];
         if (!shapes.length) continue;
+        const ws = wellsById[w];
         const st = wellVisualStyle(w);
+        const sortedShapes = [...shapes].sort((aShape, bShape) => {
+          const aTri = aShape.type === "TRIANGLE" ? 1 : 0;
+          const bTri = bShape.type === "TRIANGLE" ? 1 : 0;
+          return aTri - bTri;
+        });
+
         let sumX = 0, sumY = 0, hubShape = null, inner = "";
-        for (const s of shapes) {
+        for (const s of sortedShapes) {
           sumX += s.x; sumY += s.y;
           if (s.type === "TRIANGLE") hubShape = s;
+
+          let sFill = st.fill;
+          let sStroke = st.stroke;
+          let sStrokeW = st.strokeWidth;
+          let sStrokeDash = st.strokeDash;
+          if (isSubzoneHeatmap) {
+            if (st.isExcl || st.isEmpty) {
+              sStrokeW = 0.6;
+            } else {
+              const zVal = getSubzoneMetricValue(ws, s.zone, ui.plateMetric);
+              sFill = Number.isFinite(zVal) ? heatColor((zVal - vMin) / (vMax - vMin)).fill : "#f6f8fa";
+              sStroke = "rgba(255,255,255,0.88)";
+              sStrokeW = 0.55;
+              sStrokeDash = "";
+            }
+          }
+
           const rot = s.angle && s.type !== "DISC" ? ` transform="rotate(${s.angle} ${s.x.toFixed(2)} ${s.y.toFixed(2)})"` : "";
-          const common = `fill="${st.fill}" stroke="${st.stroke}" stroke-width="${st.strokeWidth}"${st.strokeDash}`;
+          const common = `data-zone="${s.zone}" fill="${sFill}" stroke="${sStroke}" stroke-width="${sStrokeW}"${sStrokeDash}`;
           if (s.type === "DISC") inner += `<circle cx="${s.x.toFixed(2)}" cy="${s.y.toFixed(2)}" r="${s.w.toFixed(2)}" ${common}/>`;
           else if (s.type === "SQUARE") {
             const half = s.w / 2;
@@ -2390,21 +2485,53 @@
             inner += `<rect x="${(s.x - hw).toFixed(2)}" y="${(s.y - hh).toFixed(2)}" width="${s.w.toFixed(2)}" height="${s.h.toFixed(2)}"${rot} ${common}/>`;
           }
         }
+
         const cx = hubShape ? hubShape.x : (sumX / shapes.length);
         const cy = hubShape ? hubShape.y : (sumY / shapes.length);
+        let lblX = cx;
+        let lblY = cy;
+        if (hubShape) {
+          const armShapes = shapes.filter(s => s !== hubShape);
+          const offset = Math.max(5.4, (hubShape.w || 3.6) * 1.5);
+          if (armShapes.length > 0) {
+            const minArmDist = (px, py) => armShapes.reduce(
+              (best, arm) => Math.min(best, Math.hypot(px - arm.x, py - arm.y)),
+              Infinity
+            );
+            const topY = cy - offset;
+            const botY = cy + offset;
+            lblY = minArmDist(cx, topY) >= minArmDist(cx, botY) ? topY : botY;
+          } else {
+            lblY = cy - offset;
+          }
+        }
+
         const wc = layout.wellCoords && layout.wellCoords[w];
-        const hitR = wc ? Math.max(5.5, Math.min(18, wc.r || 9)) : 9;
+        let maxShapeReach = 0;
+        for (const s of shapes) {
+          const rad = s.type === "DISC" ? s.w : Math.hypot((s.w || 0) / 2, ((s.h || s.w) || 0) / 2);
+          maxShapeReach = Math.max(maxShapeReach, Math.hypot(s.x - cx, s.y - cy) + rad);
+        }
+        const hitR = maxShapeReach > 0
+          ? Math.max(5.5, maxShapeReach + 0.35)
+          : (wc ? Math.max(5.5, Math.min(18, wc.r || 9)) : 9);
         const badge = buildWellQcOverlay(cx, cy, Math.min(8, hitR * 0.72), st);
-        const lblW = Math.max(5.8, w.length * 2.2 + 2.2);
+        const lblW = hubShape ? Math.max(5.2, w.length * 2.0 + 2.0) : Math.max(5.8, w.length * 2.2 + 2.2);
+        const lblH = hubShape ? 3.9 : 4.6;
+        const lblFont = hubShape ? 2.55 : 2.8;
+        const hasNamedGroup = st.grp !== UNASSIGNED && st.grp !== ALL_WELLS;
+        const groupRing = (isSubzoneHeatmap && !st.isExcl && !st.isSel && (st.isSpike || hasNamedGroup))
+          ? `<circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${hitR.toFixed(2)}" fill="none" stroke="${st.isSpike ? "#cf222e" : st.gCol}" stroke-width="${st.isSpike ? "1.05" : "0.75"}" opacity="${st.isSpike ? "0.9" : "0.55"}" pointer-events="none"/>`
+          : "";
         const selRing = st.isSel
-          ? `<circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${(hitR + 1.1).toFixed(2)}" fill="none" stroke="#0969da" stroke-width="0.9" stroke-dasharray="2.2,1.5" opacity="0.8"/>`
+          ? `<circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${(hitR + 0.55).toFixed(2)}" fill="none" stroke="#0969da" stroke-width="0.95" stroke-dasharray="2.2,1.5" opacity="0.88" pointer-events="none"/>`
           : "";
         markup +=
           `<g class="az-well-hit" data-well="${esc(w)}" opacity="${st.opacity}">` +
             `<circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${hitR.toFixed(2)}" fill="transparent" stroke="none"/>` +
-            selRing + inner +
-            `<rect x="${(cx - lblW / 2).toFixed(2)}" y="${(cy - 2.3).toFixed(2)}" width="${lblW.toFixed(2)}" height="4.6" rx="1.6" fill="rgba(255,255,255,0.88)" stroke="rgba(31,35,40,0.16)" stroke-width="0.35" pointer-events="none"/>` +
-            `<text class="az-well-lbl" x="${cx.toFixed(2)}" y="${cy.toFixed(2)}" font-size="2.8" fill="#1f2328">${esc(w)}</text>` +
+            groupRing + selRing + inner +
+            `<rect x="${(lblX - lblW / 2).toFixed(2)}" y="${(lblY - lblH / 2).toFixed(2)}" width="${lblW.toFixed(2)}" height="${lblH.toFixed(2)}" rx="1.4" fill="rgba(255,255,255,0.9)" stroke="rgba(31,35,40,0.18)" stroke-width="0.35" pointer-events="none"/>` +
+            `<text class="az-well-lbl" x="${lblX.toFixed(2)}" y="${lblY.toFixed(2)}" font-size="${lblFont}" fill="#1f2328" pointer-events="none">${esc(w)}</text>` +
             badge +
           `</g>`;
       }
@@ -2500,7 +2627,20 @@
     const parts = [`<strong>${esc(ws.well)}</strong>`, `<span>${esc(ws.group || UNASSIGNED)}</span>`];
     if (Number.isFinite(ws.totalDist)) parts.push(`Dist ${fmtNum(ws.totalDist, 1)} mm`);
     if (Number.isFinite(ws.meanMsd)) parts.push(`MSD ${fmtNum(ws.meanMsd, 2)}`);
-    if (ws.zones && Number.isFinite(ws.zones.z2Pct)) parts.push(`Z2 ${fmtNum(ws.zones.z2Pct, 1)}%`);
+    if (ws.zones && ws.zones.pct) {
+      const zLabels = (a.layout && Array.isArray(a.layout.zoneLabels)) ? a.layout.zoneLabels : [];
+      const maxZ = ws.zones.maxZone || Object.keys(ws.zones.pct).length || 0;
+      const zSummaries = [];
+      for (let z = 1; z <= maxZ; z++) {
+        const zp = ws.zones.pct[z];
+        if (!Number.isFinite(zp)) continue;
+        const shortLbl = (zLabels[z - 1] || `Z${z}`).replace(/\s*\(Z\d+\)$/, "");
+        zSummaries.push(`${esc(shortLbl)} ${fmtNum(zp, 1)}%`);
+      }
+      if (zSummaries.length) parts.push(zSummaries.join(" · "));
+    } else if (ws.zones && Number.isFinite(ws.zones.z2Pct)) {
+      parts.push(`Z2 ${fmtNum(ws.zones.z2Pct, 1)}%`);
+    }
     if (ws.startle && Number.isFinite(ws.startle.ppiPct)) parts.push(`PPI ${fmtNum(ws.startle.ppiPct, 1)}%`);
     if (ws.xy && Number.isFinite(ws.xy.immobilityPct)) parts.push(`Immob ${fmtNum(ws.xy.immobilityPct, 1)}%`);
     if (ws.zchange && Number.isFinite(ws.zchange.sabPct)) parts.push(`SAB ${fmtNum(ws.zchange.sabPct, 1)}%`);
@@ -2563,7 +2703,7 @@
     recomputeAndRender();
   }
 
-  function showPlateTooltipInto(tt, stage, wellId, clientX, clientY) {
+  function showPlateTooltipInto(tt, stage, wellId, clientX, clientY, zoneNum) {
     const a = getActiveRunAnalysis();
     const run = getActiveRun();
     if (!a || !a.wellsById || !a.wellsById[wellId]) {
@@ -2572,14 +2712,44 @@
     }
     const ws = a.wellsById[wellId];
     const gCol = getGroupColor(ws.group);
-    let rows = `<div class="az-tt-title">${esc(ws.well)} · <span class="az-tt-swatch" style="background:${gCol};"></span>${esc(ws.group || UNASSIGNED)}</div>`;
+    const zLabels = (a.layout && Array.isArray(a.layout.zoneLabels)) ? a.layout.zoneLabels : [];
+    const maxZ = (ws.zones && ws.zones.maxZone) || (ws.zones && ws.zones.pct ? Object.keys(ws.zones.pct).length : 0) || zLabels.length || 0;
+    const validZone = Number.isFinite(zoneNum) && Boolean(ws.zones) && zoneNum >= 1 && zoneNum <= maxZ;
+    const activeZoneLabel = validZone ? (zLabels[zoneNum - 1] || `Zone ${zoneNum}`) : "";
+    const titleZone = validZone ? ` · ${esc(activeZoneLabel)}` : "";
+
+    let rows = `<div class="az-tt-title">${esc(ws.well)}${titleZone} · <span class="az-tt-swatch" style="background:${gCol};"></span>${esc(ws.group || UNASSIGNED)}</div>`;
+    if (validZone) {
+      const zPct = ws.zones.pct ? ws.zones.pct[zoneNum] : null;
+      const zDist = ws.zones.distMm ? ws.zones.distMm[zoneNum] : null;
+      const zEnt = (ws.zones.entries && Number.isFinite(ws.zones.entries[zoneNum]))
+        ? ws.zones.entries[zoneNum]
+        : (ws.zchange && ws.zchange.zoneEntries ? ws.zchange.zoneEntries[zoneNum] : null);
+      if (Number.isFinite(zPct)) rows += `<div class="az-tt-row"><span><strong>${esc(activeZoneLabel)}</strong> Occupancy</span><span class="az-tt-val">${fmtNum(zPct, 1)}%</span></div>`;
+      if (Number.isFinite(zDist)) rows += `<div class="az-tt-row"><span>${esc(activeZoneLabel)} Dist</span><span class="az-tt-val">${fmtNum(zDist, 1)} mm</span></div>`;
+      if (Number.isFinite(zEnt)) rows += `<div class="az-tt-row"><span>${esc(activeZoneLabel)} Entries</span><span class="az-tt-val">${Math.round(zEnt)}</span></div>`;
+    }
     if (run && run.factorNames.length) {
       const fPairs = run.factorNames.map(fn => `${fn}=${(run.wellFactors[fn] && run.wellFactors[fn][wellId]) || "—"}`).join(", ");
       rows += `<div class="az-tt-row"><span>Factors</span><span class="az-tt-val">${esc(fPairs)}</span></div>`;
     }
     if (Number.isFinite(ws.totalDist)) rows += `<div class="az-tt-row"><span>Total Dist</span><span class="az-tt-val">${fmtNum(ws.totalDist, 1)} mm</span></div>`;
     if (Number.isFinite(ws.meanMsd)) rows += `<div class="az-tt-row"><span>Mean MSD</span><span class="az-tt-val">${fmtNum(ws.meanMsd, 2)}</span></div>`;
-    if (ws.zones && Number.isFinite(ws.zones.z2Pct)) rows += `<div class="az-tt-row"><span>Z1 / Z2</span><span class="az-tt-val">${fmtNum(ws.zones.z1Pct, 0)}% / ${fmtNum(ws.zones.z2Pct, 0)}%</span></div>`;
+    if (ws.zones && ws.zones.pct && maxZ > 2) {
+      const zParts = [];
+      for (let z = 1; z <= maxZ; z++) {
+        const zp = ws.zones.pct[z];
+        if (!Number.isFinite(zp)) continue;
+        const piece = `Z${z} ${fmtNum(zp, 0)}%`;
+        const innerPiece = validZone && z === zoneNum ? `<strong>${esc(piece)}</strong>` : esc(piece);
+        zParts.push(`<span style="white-space:nowrap;">${innerPiece}</span>`);
+      }
+      if (zParts.length) {
+        rows += `<div class="az-tt-row"><span>Zones</span><span class="az-tt-val" style="white-space:normal;text-align:right;">${zParts.join(" · ")}</span></div>`;
+      }
+    } else if (ws.zones && Number.isFinite(ws.zones.z2Pct)) {
+      rows += `<div class="az-tt-row"><span>Z1 / Z2</span><span class="az-tt-val">${fmtNum(ws.zones.z1Pct, 0)}% / ${fmtNum(ws.zones.z2Pct, 0)}%</span></div>`;
+    }
     if (ws.startle && Number.isFinite(ws.startle.ppiPct)) rows += `<div class="az-tt-row"><span>% PPI</span><span class="az-tt-val">${fmtNum(ws.startle.ppiPct, 1)}%</span></div>`;
     if (ws.xy && Number.isFinite(ws.xy.immobilityPct)) rows += `<div class="az-tt-row"><span>Immobility</span><span class="az-tt-val">${fmtNum(ws.xy.immobilityPct, 1)}%</span></div>`;
     if (ws.zchange && Number.isFinite(ws.zchange.totalEntries)) rows += `<div class="az-tt-row"><span>Zone Entries</span><span class="az-tt-val">${ws.zchange.totalEntries}${Number.isFinite(ws.zchange.sabPct) ? ` (SAB ${fmtNum(ws.zchange.sabPct, 0)}%)` : ""}</span></div>`;
@@ -5034,12 +5204,15 @@
         }
       });
       qcSvg.addEventListener("pointermove", (e) => {
-        const el = document.elementFromPoint(e.clientX, e.clientY);
+        const el = document.elementFromPoint(e.clientX, e.clientY) || e.target;
         const target = el && el.closest ? el.closest("[data-well]") : null;
         const wellId = target ? target.getAttribute("data-well") : null;
+        const zoneEl = el && el.closest ? el.closest("[data-zone]") : null;
+        const rawZone = zoneEl ? parseInt(zoneEl.getAttribute("data-zone"), 10) : NaN;
+        const zoneNum = Number.isFinite(rawZone) ? rawZone : null;
         const tt = document.getElementById("qcPlateTooltip");
         const stage = document.getElementById("qcPlateSvgWrap");
-        if (wellId) showPlateTooltipInto(tt, stage, wellId, e.clientX, e.clientY);
+        if (wellId) showPlateTooltipInto(tt, stage, wellId, e.clientX, e.clientY, zoneNum);
         else hideTooltip(tt);
       });
       qcSvg.addEventListener("pointerleave", () => hideTooltip(document.getElementById("qcPlateTooltip")));
@@ -5121,13 +5294,16 @@
         paintWell(wellId, true);
       });
       brushSvg.addEventListener("pointermove", (e) => {
-        const el = document.elementFromPoint(e.clientX, e.clientY);
+        const el = document.elementFromPoint(e.clientX, e.clientY) || e.target;
         const target = el && el.closest ? el.closest("[data-well]") : null;
         const wellId = target ? target.getAttribute("data-well") : null;
+        const zoneEl = el && el.closest ? el.closest("[data-zone]") : null;
+        const rawZone = zoneEl ? parseInt(zoneEl.getAttribute("data-zone"), 10) : NaN;
+        const zoneNum = Number.isFinite(rawZone) ? rawZone : null;
         if (_painting && wellId) paintWell(wellId, false);
         const tt = document.getElementById("brushPlateTooltip");
         const stage = document.getElementById("brushPlateSvgWrap");
-        if (wellId) showPlateTooltipInto(tt, stage, wellId, e.clientX, e.clientY);
+        if (wellId) showPlateTooltipInto(tt, stage, wellId, e.clientX, e.clientY, zoneNum);
         else hideTooltip(tt);
       });
       brushSvg.addEventListener("pointerleave", () => hideTooltip(document.getElementById("brushPlateTooltip")));

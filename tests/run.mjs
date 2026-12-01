@@ -2663,6 +2663,106 @@ try {
       await page.selectOption("#compViewSel", "zone_pref");
       const zonePrefDots = await page.evaluate(() => document.querySelectorAll("#compChartSvg .az-scatter-dot").length);
 
+      // Step 2 Y-Maze sub-region heatmap, labels (with & without context), metric switching, hover tooltip & well inspector
+      await page.click('#analyzerStepper [data-goto="qc"]');
+      const subzoneInit = await page.evaluate(() => {
+        const core = window.ZANTIKS_ANALYZER_CORE;
+        const st = window.ZANTIKS_ANALYZER_UI.getState();
+        const a = st.analysis;
+        const expectedLabels = ["Arm 1 (Z1)", "Arm 2 (Z2)", "Arm 3 (Z3)", "Center (Z4)"];
+
+        // Standalone CSV (without experiment.json context) must also infer Arm 1..Center labels
+        const demoDs = core.generateDemoDataset("ymaze_15");
+        const standaloneParsed = core.parseZantiksCsv(demoDs.summaryCsvText, demoDs.summaryFilename || "demo_ymaze_baseline_15a.csv");
+        const standaloneAn = core.computeAnalysis({ parsed: standaloneParsed });
+
+        const sel = document.getElementById("plateMetricSel");
+        const optMap = Object.fromEntries([...sel.options].map((o) => [o.value, o.textContent.trim()]));
+
+        const allZoneEls = [...document.querySelectorAll("#qcPlateSvg [data-zone]")];
+        const zoneCounts = { 1: 0, 2: 0, 3: 0, 4: 0 };
+        for (const el of allZoneEls) {
+          const z = parseInt(el.getAttribute("data-zone"), 10);
+          if (zoneCounts[z] !== undefined) zoneCounts[z]++;
+        }
+
+        const a1Hit = document.querySelector('#qcPlateSvg [data-well="A1"]');
+        const a1Fills = {};
+        for (const z of [1, 2, 3, 4]) {
+          a1Fills[z] = a1Hit?.querySelector(`[data-zone="${z}"]`)?.getAttribute("fill") || "";
+        }
+        const a1DistinctFills = new Set(Object.values(a1Fills).filter(Boolean)).size;
+        const a1ArmDiffersCenter = [a1Fills[1], a1Fills[2], a1Fills[3]].some((f) => f && f !== a1Fills[4]);
+
+        // Verify A1 label center is offset away from Z4 center triangle hub
+        const lblEl = a1Hit?.querySelector("text.az-well-lbl");
+        const z4El = a1Hit?.querySelector('[data-zone="4"]');
+        const lblX = lblEl ? parseFloat(lblEl.getAttribute("x")) : NaN;
+        const lblY = lblEl ? parseFloat(lblEl.getAttribute("y")) : NaN;
+        const z4Box = z4El ? z4El.getBBox() : null;
+        const z4Cx = z4Box ? z4Box.x + z4Box.width / 2 : NaN;
+        const z4Cy = z4Box ? z4Box.y + z4Box.height / 2 : NaN;
+        const lblOffsetFromZ4 = Math.hypot(lblX - z4Cx, lblY - z4Cy);
+
+        return {
+          demoLabelsOk: JSON.stringify(a.layout?.zoneLabels) === JSON.stringify(expectedLabels),
+          standaloneLabelsOk: JSON.stringify(standaloneAn.layout?.zoneLabels) === JSON.stringify(expectedLabels),
+          defaultMetricIsSubzonePct: sel.value === "subzone_pct",
+          hasSubzoneOpts: Boolean(optMap.subzone_pct && optMap.subzone_dist && optMap.subzone_entries),
+          zonePctLabelsOk:
+            optMap.z1Pct === "Arm 1 (Z1) Time (%)" &&
+            optMap.z2Pct === "Arm 2 (Z2) Time (%)" &&
+            optMap.z3Pct === "Arm 3 (Z3) Time (%)" &&
+            optMap.z4Pct === "Center (Z4) Time (%)",
+          totalZoneShapes: allZoneEls.length,
+          zoneCountsOk: zoneCounts[1] === 15 && zoneCounts[2] === 15 && zoneCounts[3] === 15 && zoneCounts[4] === 15,
+          a1DistinctFills,
+          a1ArmDiffersCenter,
+          lblOffsetFromZ4: Number(lblOffsetFromZ4.toFixed(2)),
+          z4Unobstructed: Number.isFinite(lblOffsetFromZ4) && lblOffsetFromZ4 >= 4.5
+        };
+      });
+
+      // Switch #plateMetricSel across subzone_dist, subzone_entries, z3Pct, z4Pct and check legend updates cleanly
+      const legendSwitch = {};
+      for (const mId of ["subzone_dist", "subzone_entries", "z3Pct", "z4Pct"]) {
+        await page.selectOption("#plateMetricSel", mId);
+        legendSwitch[mId] = await page.evaluate(() => ({
+          min: document.getElementById("heatLegendMin")?.textContent?.trim() || "",
+          max: document.getElementById("heatLegendMax")?.textContent?.trim() || ""
+        }));
+      }
+      const legendSwitchOk =
+        legendSwitch.subzone_dist.min.includes("mm") && legendSwitch.subzone_dist.max.includes("mm") && legendSwitch.subzone_dist.min !== legendSwitch.subzone_dist.max &&
+        /^\d+$/.test(legendSwitch.subzone_entries.min) && /^\d+$/.test(legendSwitch.subzone_entries.max) && legendSwitch.subzone_entries.min !== legendSwitch.subzone_entries.max &&
+        legendSwitch.z3Pct.min.includes("%") && legendSwitch.z3Pct.max.includes("%") && legendSwitch.z3Pct.min !== legendSwitch.z3Pct.max &&
+        legendSwitch.z4Pct.min.includes("%") && legendSwitch.z4Pct.max.includes("%") && legendSwitch.z4Pct.min !== legendSwitch.z4Pct.max;
+      await page.selectOption("#plateMetricSel", "subzone_pct");
+
+      // Hover A1's [data-zone="2"] -> tooltip highlights "Arm 2 (Z2)" + Occupancy/Dist/Entries; click A1 -> inspector shows all 4 zones
+      const a1z2Loc = page.locator('#qcPlateSvg [data-well="A1"] [data-zone="2"]');
+      await a1z2Loc.scrollIntoViewIfNeeded();
+      await a1z2Loc.hover();
+      const hoverCheck = await page.evaluate(() => {
+        const tt = document.getElementById("qcPlateTooltip");
+        const txt = tt?.textContent || "";
+        return {
+          visible: Boolean(tt && getComputedStyle(tt).display !== "none"),
+          hasWell: txt.includes("A1"),
+          hasArm2: txt.includes("Arm 2 (Z2)"),
+          hasSubMetrics: txt.includes("Occupancy") && txt.includes("Dist") && txt.includes("Entries"),
+          hasAllZoneSummary: txt.includes("Z1") && txt.includes("Z2") && txt.includes("Z3") && txt.includes("Z4")
+        };
+      });
+      await a1z2Loc.click();
+      const inspectorCheck = await page.evaluate(() => {
+        const txt = document.getElementById("qcWellInspectorText")?.textContent || "";
+        return {
+          hasWell: txt.includes("A1"),
+          hasAll4Zones: txt.includes("Arm 1") && txt.includes("Arm 2") && txt.includes("Arm 3") && txt.includes("Center")
+        };
+      });
+
       const ok =
         errors.length === 0 &&
         ymCheck.hasSummaryChip &&
@@ -2683,9 +2783,22 @@ try {
         ymCheck.arenaBars === 15 &&
         ymCheck.contentVisible &&
         sabCompDots === 15 &&
-        zonePrefDots === 60;
-      report(ok, "Analyzer ymaze_15 demo renders 15-arena Y-Maze SVG, 4x4 _ZCHANGE transition matrix & accurate group SAB %",
-        ok ? "" : JSON.stringify({ errors, ymCheck, sabCompDots, zonePrefDots }));
+        zonePrefDots === 60 &&
+        subzoneInit.demoLabelsOk &&
+        subzoneInit.standaloneLabelsOk &&
+        subzoneInit.defaultMetricIsSubzonePct &&
+        subzoneInit.hasSubzoneOpts &&
+        subzoneInit.zonePctLabelsOk &&
+        subzoneInit.totalZoneShapes === 60 &&
+        subzoneInit.zoneCountsOk &&
+        subzoneInit.a1DistinctFills >= 2 &&
+        subzoneInit.a1ArmDiffersCenter &&
+        subzoneInit.z4Unobstructed &&
+        legendSwitchOk &&
+        Object.values(hoverCheck).every(Boolean) &&
+        Object.values(inspectorCheck).every(Boolean);
+      report(ok, "Analyzer ymaze_15 demo renders 15-arena Y-Maze sub-zone heatmap (Arm 1..Center), unobstructed Z4 hub, hover/inspector, 4x4 _ZCHANGE matrix & SAB %",
+        ok ? "" : JSON.stringify({ errors, ymCheck, sabCompDots, zonePrefDots, subzoneInit, legendSwitch, hoverCheck, inspectorCheck }));
       await page.close();
     }
 
