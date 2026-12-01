@@ -2346,14 +2346,29 @@
     const showGridHeaders = !layout.isMaze && layout.rows > 1 && layout.cols > 1 && layout.wellCoords;
     const padL = showGridHeaders ? 8 : 3;
     const padT = showGridHeaders ? 7 : 3;
-    svg.setAttribute("viewBox", `${-padL} ${-padT} ${plateW + padL + 3} ${plateH + padT + 3}`);
-
     let markup = "";
-    const ch = isPetri ? 0 : 4.2;
-    if (ch > 0) {
-      markup += `<path d="M ${ch} 0 L ${plateW - 3} 0 Q ${plateW} 0 ${plateW} 3 L ${plateW} ${plateH - 3} Q ${plateW} ${plateH} ${plateW - 3} ${plateH} L 3 ${plateH} Q 0 ${plateH} 0 ${plateH - 3} L 0 ${ch} Z" fill="#ffffff" stroke="#afb8c1" stroke-width="1"/>`;
+    if (isPetri) {
+      const petriCoords = layout.wellCoords || buildFallbackWellCoords(wells, plateW, plateH);
+      const pwc = wells.length ? petriCoords[wells[0]] : null;
+      if (pwc && Number.isFinite(pwc.x) && Number.isFinite(pwc.y)) {
+        const pad = 5;
+        const wr = Number.isFinite(pwc.r) ? pwc.r : 44;
+        const trayX = Number(Math.min(0, pwc.x - wr - pad).toFixed(2));
+        const trayY = Number(Math.min(0, pwc.y - wr - pad).toFixed(2));
+        const trayRight = Number(Math.max(134, pwc.x + wr + pad).toFixed(2));
+        const trayBottom = Number(Math.max(92, pwc.y + wr + pad).toFixed(2));
+        const trayW = Number((trayRight - trayX).toFixed(2));
+        const trayH = Number((trayBottom - trayY).toFixed(2));
+        svg.setAttribute("viewBox", `${trayX - 3} ${trayY - 3} ${trayW + 6} ${trayH + 6}`);
+        markup += `<rect x="${trayX}" y="${trayY}" width="${trayW}" height="${trayH}" rx="7" fill="#ffffff" stroke="#afb8c1" stroke-width="1"/>`;
+      } else {
+        svg.setAttribute("viewBox", `${-padL} ${-padT} ${plateW + padL + 3} ${plateH + padT + 3}`);
+        markup += `<rect x="0" y="0" width="${plateW}" height="${plateH}" rx="7" fill="#ffffff" stroke="#afb8c1" stroke-width="1"/>`;
+      }
     } else {
-      markup += `<rect x="0" y="0" width="${plateW}" height="${plateH}" rx="7" fill="#ffffff" stroke="#afb8c1" stroke-width="1"/>`;
+      svg.setAttribute("viewBox", `${-padL} ${-padT} ${plateW + padL + 3} ${plateH + padT + 3}`);
+      const ch = 4.2;
+      markup += `<path d="M ${ch} 0 L ${plateW - 3} 0 Q ${plateW} 0 ${plateW} 3 L ${plateW} ${plateH - 3} Q ${plateW} ${plateH} ${plateW - 3} ${plateH} L 3 ${plateH} Q 0 ${plateH} 0 ${plateH - 3} L 0 ${ch} Z" fill="#ffffff" stroke="#afb8c1" stroke-width="1"/>`;
     }
 
     if (showGridHeaders) {

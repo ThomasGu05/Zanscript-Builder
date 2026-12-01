@@ -314,44 +314,105 @@ function buildTrianglePointsAttr(cx, cy, side) {
   return `${p1} ${p2} ${p3}`;
 }
 
+function buildBuilderShapeSvg(s, extraAttrs) {
+  const rot = s.angle && s.type !== "DISC" ? ` transform="rotate(${s.angle} ${s.x.toFixed(2)} ${s.y.toFixed(2)})"` : "";
+  const attrs = extraAttrs ? ` ${extraAttrs}` : "";
+  if (s.type === "DISC") {
+    return `<circle${attrs} cx="${s.x.toFixed(2)}" cy="${s.y.toFixed(2)}" r="${s.w.toFixed(2)}"/>`;
+  }
+  if (s.type === "SQUARE") {
+    const half = s.w / 2;
+    return `<rect${attrs} x="${(s.x - half).toFixed(2)}" y="${(s.y - half).toFixed(2)}" width="${s.w.toFixed(2)}" height="${s.w.toFixed(2)}"${rot}/>`;
+  }
+  if (s.type === "TRIANGLE") {
+    const pts = buildTrianglePointsAttr(s.x, s.y, s.w);
+    return `<polygon${attrs} points="${pts}"${rot}/>`;
+  }
+  const sh = s.h || s.w;
+  const hw = s.w / 2, hh = sh / 2;
+  return `<rect${attrs} x="${(s.x - hw).toFixed(2)}" y="${(s.y - hh).toFixed(2)}" width="${s.w.toFixed(2)}" height="${sh.toFixed(2)}"${rot}/>`;
+}
+
 function renderMazeShapesSvgMarkup(shapes, opts) {
   const mode = (opts && opts.mode) || "preview"; // "preview" | "editor" | "sim"
   const colorBy = (opts && opts.colorBy) || "zone";
   const selectedId = opts ? opts.selectedId : null;
   const showLabels = Boolean(opts && opts.showLabels);
-  let out = "";
+  const shapeList = Array.isArray(shapes) ? shapes : [];
+  if (!shapeList.length) return "";
 
-  for (const s of (shapes || [])) {
-    const palList = colorBy === "arena" ? MAZE_ARENA_PALETTE : MAZE_ZONE_PALETTE;
+  const sortedShapes = [...shapeList].sort((a, b) => {
+    const aTri = a.type === "TRIANGLE" ? 1 : 0;
+    const bTri = b.type === "TRIANGLE" ? 1 : 0;
+    return aTri - bTri;
+  });
+
+  if (mode === "sim") {
+    return sortedShapes
+      .map(s => buildBuilderShapeSvg(s, 'class="sim-svg-well" stroke-linejoin="round" stroke-linecap="round"'))
+      .join("");
+  }
+
+  const palList = colorBy === "arena" ? MAZE_ARENA_PALETTE : MAZE_ZONE_PALETTE;
+  const getPalette = (s) => {
     const palIdx = ((colorBy === "arena" ? s.arena : s.zone) - 1) % palList.length;
-    const pal = palList[Math.max(0, palIdx)];
+    return palList[Math.max(0, palIdx)];
+  };
+
+  // Layer 1: Per-arena unified rounded outer silhouette + opaque white knockout mask
+  // (eliminates double-thick outer seams & triangle vertex miter spikes; no .maze-shape / data-shape-id)
+  const byArena = new Map();
+  for (const s of sortedShapes) {
+    const key = s.arena || 1;
+    if (!byArena.has(key)) byArena.set(key, []);
+    byArena.get(key).push(s);
+  }
+  let layer1 = "";
+  const silAttrs = 'fill="none" stroke="rgba(15, 23, 42, 0.28)" stroke-width="0.9" stroke-linejoin="round" stroke-linecap="round" pointer-events="none"';
+  const maskAttrs = 'fill="#ffffff" stroke="none" pointer-events="none"';
+  for (const arenaShapes of byArena.values()) {
+    for (const s of arenaShapes) layer1 += buildBuilderShapeSvg(s, silAttrs);
+    for (const s of arenaShapes) layer1 += buildBuilderShapeSvg(s, maskAttrs);
+  }
+
+  // Layer 2: Interactive zone fills + crisp thin zone borders
+  let layer2 = "";
+  let selectedShape = null;
+  const zoneStrokeW = mode === "editor" ? "0.4" : "0.35";
+  for (const s of sortedShapes) {
+    const pal = getPalette(s);
     const isSel = mode === "editor" && selectedId === s.id;
-    const rot = s.angle && s.type !== "DISC" ? ` transform="rotate(${s.angle} ${s.x.toFixed(2)} ${s.y.toFixed(2)})"` : "";
-    const clsAttr = mode === "sim"
-      ? ' class="sim-svg-well"'
-      : (mode === "editor" ? ` class="maze-shape${isSel ? " selected" : ""}" data-shape-id="${s.id}"` : "");
-    const styleAttr = mode === "sim"
-      ? ""
-      : ` fill="${pal.fill}" stroke="${isSel ? "#0969da" : pal.stroke}" stroke-width="${isSel ? "1.5" : "0.75"}"`;
+    if (isSel) selectedShape = s;
+    const idAttrs = mode === "editor" ? `class="maze-shape${isSel ? " selected" : ""}" data-shape-id="${s.id}" ` : "";
+    layer2 += buildBuilderShapeSvg(
+      s,
+      `${idAttrs}fill="${pal.fill}" stroke="${pal.stroke}" stroke-width="${zoneStrokeW}" stroke-linejoin="round"`
+    );
+  }
 
-    if (s.type === "DISC") {
-      out += `<circle${clsAttr} cx="${s.x.toFixed(2)}" cy="${s.y.toFixed(2)}" r="${s.w.toFixed(2)}"${styleAttr}/>`;
-    } else if (s.type === "SQUARE") {
-      const half = s.w / 2;
-      out += `<rect${clsAttr} x="${(s.x - half).toFixed(2)}" y="${(s.y - half).toFixed(2)}" width="${s.w.toFixed(2)}" height="${s.w.toFixed(2)}"${rot}${styleAttr}/>`;
-    } else if (s.type === "TRIANGLE") {
-      const pts = buildTrianglePointsAttr(s.x, s.y, s.w);
-      out += `<polygon${clsAttr} points="${pts}"${rot}${styleAttr}/>`;
-    } else {
-      const hw = s.w / 2, hh = s.h / 2;
-      out += `<rect${clsAttr} x="${(s.x - hw).toFixed(2)}" y="${(s.y - hh).toFixed(2)}" width="${s.w.toFixed(2)}" height="${s.h.toFixed(2)}"${rot}${styleAttr}/>`;
-    }
+  // Layer 3: Crisp non-bloated selection ring on top (editor mode only; no .maze-shape / data-shape-id)
+  let layer3 = "";
+  if (mode === "editor" && selectedShape) {
+    layer3 += buildBuilderShapeSvg(
+      selectedShape,
+      'fill="none" stroke="#ffffff" stroke-width="0.95" stroke-linejoin="round" opacity="0.88" pointer-events="none"'
+    );
+    layer3 += buildBuilderShapeSvg(
+      selectedShape,
+      'fill="none" stroke="#0969da" stroke-width="0.6" stroke-linejoin="round" pointer-events="none"'
+    );
+  }
 
-    if (showLabels) {
-      out += `<text class="maze-shape-lbl" x="${s.x.toFixed(2)}" y="${(s.y + 0.9).toFixed(2)}" fill="${pal.text}" pointer-events="none">A${s.arena}·Z${s.zone}</text>`;
+  // Layer 4: Centered zone labels drawn last so borders never cut across text
+  let layer4 = "";
+  if (showLabels) {
+    for (const s of sortedShapes) {
+      const pal = getPalette(s);
+      layer4 += `<text class="maze-shape-lbl" x="${s.x.toFixed(2)}" y="${s.y.toFixed(2)}" dominant-baseline="central" fill="${pal.text}" pointer-events="none">A${s.arena}·Z${s.zone}</text>`;
     }
   }
-  return out;
+
+  return layer1 + layer2 + layer3 + layer4;
 }
 
 function getNextMazeShapeId() {

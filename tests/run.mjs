@@ -1013,12 +1013,72 @@ try {
         applyExperimentData(saved);
         const roundTripOk = JSON.stringify(buildExperimentPayload().experiment) === JSON.stringify(saved.experiment);
 
-        // Reset Assay returns to 24-well & hides custom maze card
+        // 4) Custom Maze Designer 4-layer stack on tmaze2 (A1·Z1 selected): strictly 8 .maze-shape, thin rounded strokes, 0.6 selection ring on top, centered labels last
+        tmplSel.value = "tmaze2";
+        tmplSel.dispatchEvent(new Event("change"));
+        const a1z1 = state.customMaze.shapes.find((s) => s.arena === 1 && s.zone === 1);
+        state.customMaze.selectedShapeId = a1z1 ? a1z1.id : null;
+        renderCustomMazeEditor();
+        const mazeSvg = document.getElementById("customMazeSvg");
+        const mazeEls = [...mazeSvg.children];
+        const interactiveShapes = [...mazeSvg.querySelectorAll(".maze-shape[data-shape-id]")];
+        const selOverlay = mazeSvg.querySelector('[stroke="#0969da"][stroke-width="0.6"][fill="none"]');
+        const lblEls = [...mazeSvg.querySelectorAll("text.maze-shape-lbl")];
+        const lastShapeIdx = interactiveShapes.length ? mazeEls.indexOf(interactiveShapes[interactiveShapes.length - 1]) : -1;
+        const selOverlayIdx = selOverlay ? mazeEls.indexOf(selOverlay) : -1;
+        const firstLblIdx = lblEls.length ? mazeEls.indexOf(lblEls[0]) : -1;
+        const tmazeLayeredOk =
+          interactiveShapes.length === 8 &&
+          interactiveShapes.every((el) => el.getAttribute("stroke-linejoin") === "round" && parseFloat(el.getAttribute("stroke-width")) <= 0.5) &&
+          Boolean(selOverlay) &&
+          !selOverlay.classList.contains("maze-shape") &&
+          !selOverlay.hasAttribute("data-shape-id") &&
+          selOverlayIdx > lastShapeIdx &&
+          lblEls.length === 8 &&
+          lblEls.every((el) => el.getAttribute("dominant-baseline") === "central") &&
+          firstLblIdx > selOverlayIdx;
+
+        // 5) Petri Dish padded tray & dynamic viewBox in #plateSvg and #simPlateSvg (>= 4mm clearance on all 4 sides), restoring "-2 -3 136 92" on 24well
+        const checkPetriSvg = (svgEl, isSim) => {
+          const vb = (svgEl.getAttribute("viewBox") || "").trim().split(/\s+/).map(Number);
+          const tray = isSim ? svgEl.querySelector("rect.sim-svg-tray") : svgEl.querySelector("rect");
+          const dish = [...svgEl.querySelectorAll("circle")].find((c) => Math.abs(parseFloat(c.getAttribute("r")) - 44) < 0.1);
+          if (vb.length !== 4 || !tray || !dish) return false;
+          const [vx, vy, vw, vh] = vb;
+          const tx = parseFloat(tray.getAttribute("x"));
+          const ty = parseFloat(tray.getAttribute("y"));
+          const tw = parseFloat(tray.getAttribute("width"));
+          const th = parseFloat(tray.getAttribute("height"));
+          const cx = parseFloat(dish.getAttribute("cx"));
+          const cy = parseFloat(dish.getAttribute("cy"));
+          const r = parseFloat(dish.getAttribute("r"));
+          const trayClear =
+            (cx - r) - tx >= 4 &&
+            (tx + tw) - (cx + r) >= 4 &&
+            (cy - r) - ty >= 4 &&
+            (ty + th) - (cy + r) >= 4;
+          const vbClear =
+            (cx - r) - vx >= 4 &&
+            (vx + vw) - (cx + r) >= 4 &&
+            (cy - r) - vy >= 4 &&
+            (vy + vh) - (cy + r) >= 4;
+          return trayClear && vbClear;
+        };
+        state.plateId = "petri";
+        syncGeoInputsToActivePlate();
+        renderPlateGrid();
+        refreshAll();
+        const petriPlateOk = checkPetriSvg(document.getElementById("plateSvg"), false);
+        const petriSimOk = checkPetriSvg(document.getElementById("simPlateSvg"), true);
+
+        // Reset Assay returns to 24-well, hides custom maze card & restores default viewBox="-2 -3 136 92"
         document.getElementById("resetBtn").click();
         const resetClean = state.plateId === "24well" &&
           document.getElementById("customMazeCard").style.display === "none" &&
           document.getElementById("trackTimeSec").value === "15" &&
-          document.getElementById("heatmapPalette").value === "0";
+          document.getElementById("heatmapPalette").value === "0" &&
+          document.getElementById("plateSvg").getAttribute("viewBox") === "-2 -3 136 92" &&
+          document.getElementById("simPlateSvg").getAttribute("viewBox") === "-2 -3 136 92";
 
         return {
           ym4Step2: ym4S2.includes("SET(DrawArena,4)") && ym4S2.includes("ShapeType(TRIANGLE,8)") &&
@@ -1030,13 +1090,16 @@ try {
           customMazeTile2x2: custCardVisible && simHasMazeShapes &&
             custS2.includes('SaveDrawing("aMyPrint")') && custS2.includes('SaveDrawing("zMyPrint")') &&
             custS4.includes('LOAD(ARENAS,"aMyPrint.bmp")') && custS4.includes("ZONE_COUNTERS:A1-4 Z1-4"),
+          tmazeLayeredOk,
+          petriPlateOk,
+          petriSimOk,
           noPlaceholders: !anyPlaceholder,
           roundTripOk,
           resetClean
         };
       });
       const ok = Object.values(mazeCheck).every(Boolean);
-      report(ok, "Official MWP Mazes (4-Y, Social) & Custom 3D-Printed Maze Editor generate Z1-Z8 scripts, tile 2x2, & round-trip",
+      report(ok, "Official MWP Mazes (4-Y, Social), Custom Maze 4-layer stack (tmaze2) & Petri padded tray/viewBox pass",
         ok ? "" : JSON.stringify(mazeCheck));
       await page.close();
     }

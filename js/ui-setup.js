@@ -107,10 +107,24 @@ function renderPlateSvg(cfg) {
   const g = cfg.geo;
   const isPetri = p.id === "petri";
 
-  // True-scale millimeter footprint (standard SBS plate ~127.8 x 85.5 mm, or chamber tray for dish)
-  const trayW = isPetri ? 132 : 127.8;
-  const trayH = 85.5;
-  let items = `<rect x="0" y="0" width="${trayW}" height="${trayH}" rx="${isPetri ? 8 : 5}" fill="#ffffff" stroke="#afb8c1" stroke-width="1.2"/>`;
+  // True-scale millimeter footprint (standard SBS plate ~127.8 x 85.5 mm, or padded holder tray for Petri dish)
+  let trayX = 0;
+  let trayY = 0;
+  let trayW = 127.8;
+  let trayH = 85.5;
+  if (isPetri) {
+    const pad = 5;
+    trayX = Number(Math.min(0, g.xOffset - g.r - pad).toFixed(2));
+    trayY = Number(Math.min(0, g.yOffset - g.r - pad).toFixed(2));
+    const trayRight = Number(Math.max(134, g.xOffset + g.r + pad).toFixed(2));
+    const trayBottom = Number(Math.max(92, g.yOffset + g.r + pad).toFixed(2));
+    trayW = Number((trayRight - trayX).toFixed(2));
+    trayH = Number((trayBottom - trayY).toFixed(2));
+    svg.setAttribute("viewBox", `${trayX - 3} ${trayY - 3} ${trayW + 6} ${trayH + 6}`);
+  } else {
+    svg.setAttribute("viewBox", "-2 -3 136 92");
+  }
+  let items = `<rect x="${trayX}" y="${trayY}" width="${trayW}" height="${trayH}" rx="${isPetri ? 8 : 5}" fill="#ffffff" stroke="#afb8c1" stroke-width="1.2"/>`;
 
   const arenaBmp = cfg.arenaBmp || p.arenaBmp;
   const zoneBmp = cfg.zoneBmp || p.zoneBmp;
