@@ -2440,6 +2440,23 @@
     };
 
     if (hasMazeShapes) {
+      const buildMazeShapeSvg = (s, attrs) => {
+        const rot = s.angle && s.type !== "DISC" ? ` transform="rotate(${s.angle} ${s.x.toFixed(2)} ${s.y.toFixed(2)})"` : "";
+        if (s.type === "DISC") {
+          return `<circle cx="${s.x.toFixed(2)}" cy="${s.y.toFixed(2)}" r="${s.w.toFixed(2)}" ${attrs}/>`;
+        }
+        if (s.type === "SQUARE") {
+          const half = s.w / 2;
+          return `<rect x="${(s.x - half).toFixed(2)}" y="${(s.y - half).toFixed(2)}" width="${s.w.toFixed(2)}" height="${s.w.toFixed(2)}"${rot} ${attrs}/>`;
+        }
+        if (s.type === "TRIANGLE" && typeof buildTrianglePointsAttr === "function") {
+          return `<polygon points="${buildTrianglePointsAttr(s.x, s.y, s.w)}"${rot} ${attrs}/>`;
+        }
+        const sh = s.h || s.w;
+        const hw = s.w / 2, hh = sh / 2;
+        return `<rect x="${(s.x - hw).toFixed(2)}" y="${(s.y - hh).toFixed(2)}" width="${s.w.toFixed(2)}" height="${sh.toFixed(2)}"${rot} ${attrs}/>`;
+      };
+
       for (const w of wells) {
         const shapes = shapesByWell.get(w) || [];
         if (!shapes.length) continue;
@@ -2451,39 +2468,49 @@
           return aTri - bTri;
         });
 
-        let sumX = 0, sumY = 0, hubShape = null, inner = "";
+        let sumX = 0, sumY = 0, hubShape = null;
         for (const s of sortedShapes) {
           sumX += s.x; sumY += s.y;
           if (s.type === "TRIANGLE") hubShape = s;
+        }
+
+        const hasNamedGroup = st.grp !== UNASSIGNED && st.grp !== ALL_WELLS;
+        const outerStroke = isSubzoneHeatmap
+          ? (st.isExcl ? "#8c959f" : (st.isSpike ? "#cf222e" : (hasNamedGroup ? st.gCol : "#6e7781")))
+          : st.stroke;
+        const outerStrokeW = isSubzoneHeatmap
+          ? (st.isSel ? 1.45 : (st.isSpike ? 1.35 : 0.95))
+          : (st.isSel ? 1.45 : (st.isSpike ? 1.35 : 1.05));
+
+        // 3-layer silhouette stack:
+        // Layer 1: Unified rounded outer silhouette stroke (no data-zone, pointer-events none)
+        // Layer 2: Opaque white knockout mask erasing inner stroke half & miter artifacts (no data-zone)
+        // Layer 3: Interactive per-zone fills + hairline inner seams (carries data-zone)
+        let silhouetteLayer = "";
+        let knockoutLayer = "";
+        let fillLayer = "";
+        const silhouetteAttrs = `fill="none" stroke="${outerStroke}" stroke-width="${outerStrokeW}" stroke-linejoin="round" stroke-linecap="round"${st.strokeDash} pointer-events="none"`;
+        const knockoutAttrs = `fill="#ffffff" stroke="none" pointer-events="none"`;
+
+        for (const s of sortedShapes) {
+          silhouetteLayer += buildMazeShapeSvg(s, silhouetteAttrs);
+          knockoutLayer += buildMazeShapeSvg(s, knockoutAttrs);
 
           let sFill = st.fill;
-          let sStroke = st.stroke;
-          let sStrokeW = st.strokeWidth;
-          let sStrokeDash = st.strokeDash;
-          if (isSubzoneHeatmap) {
-            if (st.isExcl || st.isEmpty) {
-              sStrokeW = 0.6;
-            } else {
-              const zVal = getSubzoneMetricValue(ws, s.zone, ui.plateMetric);
-              sFill = Number.isFinite(zVal) ? heatColor((zVal - vMin) / (vMax - vMin)).fill : "#f6f8fa";
-              sStroke = "rgba(255,255,255,0.88)";
-              sStrokeW = 0.55;
-              sStrokeDash = "";
-            }
+          let innerStroke = mode === "brush"
+            ? hexToRgba(st.stroke, 0.34)
+            : ((st.isExcl || st.isEmpty) ? hexToRgba(st.stroke, 0.35) : "rgba(255,255,255,0.88)");
+          let innerStrokeW = mode === "brush" ? 0.28 : 0.34;
+
+          if (isSubzoneHeatmap && !st.isExcl && !st.isEmpty) {
+            const zVal = getSubzoneMetricValue(ws, s.zone, ui.plateMetric);
+            sFill = Number.isFinite(zVal) ? heatColor((zVal - vMin) / (vMax - vMin)).fill : "#f6f8fa";
+            innerStroke = "rgba(255,255,255,0.88)";
+            innerStrokeW = 0.34;
           }
 
-          const rot = s.angle && s.type !== "DISC" ? ` transform="rotate(${s.angle} ${s.x.toFixed(2)} ${s.y.toFixed(2)})"` : "";
-          const common = `data-zone="${s.zone}" fill="${sFill}" stroke="${sStroke}" stroke-width="${sStrokeW}"${sStrokeDash}`;
-          if (s.type === "DISC") inner += `<circle cx="${s.x.toFixed(2)}" cy="${s.y.toFixed(2)}" r="${s.w.toFixed(2)}" ${common}/>`;
-          else if (s.type === "SQUARE") {
-            const half = s.w / 2;
-            inner += `<rect x="${(s.x - half).toFixed(2)}" y="${(s.y - half).toFixed(2)}" width="${s.w.toFixed(2)}" height="${s.w.toFixed(2)}"${rot} ${common}/>`;
-          } else if (s.type === "TRIANGLE" && typeof buildTrianglePointsAttr === "function") {
-            inner += `<polygon points="${buildTrianglePointsAttr(s.x, s.y, s.w)}"${rot} ${common}/>`;
-          } else {
-            const hw = s.w / 2, hh = s.h / 2;
-            inner += `<rect x="${(s.x - hw).toFixed(2)}" y="${(s.y - hh).toFixed(2)}" width="${s.w.toFixed(2)}" height="${s.h.toFixed(2)}"${rot} ${common}/>`;
-          }
+          const fillAttrs = `data-zone="${s.zone}" fill="${sFill}" stroke="${innerStroke}" stroke-width="${innerStrokeW}" stroke-linejoin="round"`;
+          fillLayer += buildMazeShapeSvg(s, fillAttrs);
         }
 
         const cx = hubShape ? hubShape.x : (sumX / shapes.length);
@@ -2492,7 +2519,7 @@
         let lblY = cy;
         if (hubShape) {
           const armShapes = shapes.filter(s => s !== hubShape);
-          const offset = Math.max(5.4, (hubShape.w || 3.6) * 1.5);
+          const offset = Math.max(6.2, (hubShape.w || 3.6) * 1.72);
           if (armShapes.length > 0) {
             const minArmDist = (px, py) => armShapes.reduce(
               (best, arm) => Math.min(best, Math.hypot(px - arm.x, py - arm.y)),
@@ -2516,21 +2543,17 @@
           ? Math.max(5.5, maxShapeReach + 0.35)
           : (wc ? Math.max(5.5, Math.min(18, wc.r || 9)) : 9);
         const badge = buildWellQcOverlay(cx, cy, Math.min(8, hitR * 0.72), st);
-        const lblW = hubShape ? Math.max(5.2, w.length * 2.0 + 2.0) : Math.max(5.8, w.length * 2.2 + 2.2);
-        const lblH = hubShape ? 3.9 : 4.6;
-        const lblFont = hubShape ? 2.55 : 2.8;
-        const hasNamedGroup = st.grp !== UNASSIGNED && st.grp !== ALL_WELLS;
-        const groupRing = (isSubzoneHeatmap && !st.isExcl && !st.isSel && (st.isSpike || hasNamedGroup))
-          ? `<circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${hitR.toFixed(2)}" fill="none" stroke="${st.isSpike ? "#cf222e" : st.gCol}" stroke-width="${st.isSpike ? "1.05" : "0.75"}" opacity="${st.isSpike ? "0.9" : "0.55"}" pointer-events="none"/>`
-          : "";
+        const lblW = hubShape ? Math.max(5.0, w.length * 1.85 + 1.8) : Math.max(5.8, w.length * 2.2 + 2.2);
+        const lblH = hubShape ? 3.8 : 4.6;
+        const lblFont = hubShape ? 2.5 : 2.8;
         const selRing = st.isSel
           ? `<circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${(hitR + 0.55).toFixed(2)}" fill="none" stroke="#0969da" stroke-width="0.95" stroke-dasharray="2.2,1.5" opacity="0.88" pointer-events="none"/>`
           : "";
         markup +=
           `<g class="az-well-hit" data-well="${esc(w)}" opacity="${st.opacity}">` +
             `<circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${hitR.toFixed(2)}" fill="transparent" stroke="none"/>` +
-            groupRing + selRing + inner +
-            `<rect x="${(lblX - lblW / 2).toFixed(2)}" y="${(lblY - lblH / 2).toFixed(2)}" width="${lblW.toFixed(2)}" height="${lblH.toFixed(2)}" rx="1.4" fill="rgba(255,255,255,0.9)" stroke="rgba(31,35,40,0.18)" stroke-width="0.35" pointer-events="none"/>` +
+            selRing + silhouetteLayer + knockoutLayer + fillLayer +
+            `<rect x="${(lblX - lblW / 2).toFixed(2)}" y="${(lblY - lblH / 2).toFixed(2)}" width="${lblW.toFixed(2)}" height="${lblH.toFixed(2)}" rx="1.4" fill="rgba(255,255,255,0.92)" stroke="rgba(31,35,40,0.18)" stroke-width="0.35" pointer-events="none"/>` +
             `<text class="az-well-lbl" x="${lblX.toFixed(2)}" y="${lblY.toFixed(2)}" font-size="${lblFont}" fill="#1f2328" pointer-events="none">${esc(w)}</text>` +
             badge +
           `</g>`;
